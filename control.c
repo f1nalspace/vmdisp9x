@@ -102,7 +102,7 @@ const static opengl_icd_t software_icd = {
 const static opengl_icd_t qemu3dfx_icd = {
   0x2,
   0x1,
-  "QEMUFX"
+  "FVM3DX"
 };
 
 /* Mesa3D SVGA3D OpengGL */
