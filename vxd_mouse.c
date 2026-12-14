@@ -37,6 +37,7 @@ THE SOFTWARE.
 
 #include "wram.h"
 #include "code32.h"
+#include "vxd_fvm3dx.h"
 
 extern FBHDA_t *hda;
 
@@ -47,6 +48,141 @@ static void *mouse_buffer_mem = NULL;
 #include "vxd_strings.h"
 
 #include "vxd_mouse_conv.h"
+
+/*
+ * fvm3dx: the pointer in the display page as well, in the two passes the device draws it with: blendPixels with premultiplied alpha, then
+ * xorPixels XORed into the result. The masks in WRAM are expanded to 32 bit pixels already -- a colour one through the palette on an 8 bit
+ * screen --, so an AND bit of 1 is a transparent or inverting pixel, 0 an opaque one. The device shows it over 3D windows only; elsewhere the
+ * pointer this driver draws into the frame buffer is seen. The interrupt flag is off while the page is written, so a pointer move from the mouse
+ * interrupt cannot run into the middle of a shape.
+ */
+#define FVM3DX_OPAQUE_ALPHA 0xFF000000UL
+#define FVM3DX_RGB_MASK 0x00FFFFFFUL
+#define FVM3DX_TRANSPARENT_PIXEL 0x00000000UL
+
+static volatile Fvm3dxDisplayPage *fvm3dx_page = NULL;
+static DWORD fvm3dx_shape_serial = 0;
+
+/* A locked instruction: every store before it is out of the write-combining buffers before any store after it. */
+static void fvm3dx_store_fence()
+{
+	_asm lock or dword ptr [esp], 0
+}
+
+static DWORD fvm3dx_disable_interrupts()
+{
+	DWORD flags = 0;
+	_asm
+	{
+		pushfd
+		pop eax
+		mov [flags], eax
+		cli
+	}
+	return flags;
+}
+
+static void fvm3dx_restore_interrupts(DWORD flags)
+{
+	_asm
+	{
+		mov eax, [flags]
+		push eax
+		popfd
+	}
+}
+
+void fvm3dx_page_init(void *page_memory)
+{
+	volatile Fvm3dxDisplayPage *page = (volatile Fvm3dxDisplayPage*)page_memory;
+	memset(page_memory, 0, FVM3DX_DISPLAY_PAGE_SIZE);
+	page->version = FVM3DX_DISPLAY_PAGE_VERSION;
+	page->sizeInBytes = FVM3DX_DISPLAY_PAGE_SIZE;
+	fvm3dx_store_fence();
+	page->magic = FVM3DX_DISPLAY_PAGE_MAGIC;
+	fvm3dx_store_fence();
+	fvm3dx_page = page;
+}
+
+/* The shape from the masks in WRAM into the page's two planes, rows of FVM3DX_CURSOR_SIDE_MAXIMUM pixels; the rest stays transparent. */
+static void fvm3dx_copy_shape(volatile Fvm3dxDisplayCursor *cursor, LONG width, LONG height)
+{
+	LONG y;
+	LONG x;
+	for(y = 0; y < (LONG)FVM3DX_CURSOR_SIDE_MAXIMUM; y++)
+	{
+		for(x = 0; x < (LONG)FVM3DX_CURSOR_SIDE_MAXIMUM; x++)
+		{
+			DWORD page_index = (DWORD)y * FVM3DX_CURSOR_SIDE_MAXIMUM + (DWORD)x;
+			DWORD blend_pixel = FVM3DX_TRANSPARENT_PIXEL;
+			DWORD xor_pixel = FVM3DX_TRANSPARENT_PIXEL;
+			if(y < height && x < width)
+			{
+				DWORD mask_index = (DWORD)y * CURSOR_DMAX + (DWORD)x;
+				DWORD and_bits = wram->cursor.andmask[mask_index];
+				DWORD xor_bits = wram->cursor.xormask[mask_index] & FVM3DX_RGB_MASK;
+				if(and_bits != 0)
+				{
+					xor_pixel = xor_bits;
+				}
+				else
+				{
+					blend_pixel = FVM3DX_OPAQUE_ALPHA | xor_bits;
+				}
+			}
+			cursor->blendPixels[page_index] = blend_pixel;
+			cursor->xorPixels[page_index] = xor_pixel;
+		}
+	}
+}
+
+/* Position and visibility for the device; with_shape after a new shape, then the pixels as well. */
+static void fvm3dx_publish_cursor(BOOL with_shape)
+{
+	volatile Fvm3dxDisplayCursor *cursor;
+	DWORD interrupt_flags;
+	DWORD odd_sequence;
+	LONG width;
+	LONG height;
+	BOOL visible;
+	if(fvm3dx_page == NULL)
+	{
+		return;
+	}
+	cursor = &fvm3dx_page->cursor;
+	interrupt_flags = fvm3dx_disable_interrupts();
+	odd_sequence = cursor->sequence | 1;
+	cursor->sequence = odd_sequence;
+	fvm3dx_store_fence();
+	if(with_shape)
+	{
+		width = wram->regs.s.cursor_w;
+		height = wram->regs.s.cursor_h;
+		if(width > CURSOR_DMAX)
+		{
+			width = CURSOR_DMAX;
+		}
+		if(height > CURSOR_DMAX)
+		{
+			height = CURSOR_DMAX;
+		}
+		fvm3dx_copy_shape(cursor, width, height);
+		cursor->width = (DWORD)width;
+		cursor->height = (DWORD)height;
+		cursor->hotSpotX = wram->regs.s.cursor_spotx;
+		cursor->hotSpotY = wram->regs.s.cursor_spoty;
+		fvm3dx_shape_serial++;
+		cursor->shapeSerial = fvm3dx_shape_serial;
+	}
+	cursor->x = wram->regs.s.cursor_x + wram->regs.s.cursor_spotx;
+	cursor->y = wram->regs.s.cursor_y + wram->regs.s.cursor_spoty;
+	visible = wram->regs.s.cursor_visible && !wram->regs.s.cursor_empty;
+	cursor->visible = visible ? 1 : 0;
+	fvm3dx_store_fence();
+	cursor->sequence = odd_sequence + 1;
+	fvm3dx_store_fence();
+	fvm3dx_restore_interrupts(interrupt_flags);
+}
 
 void *mouse_buffer()
 {
@@ -138,6 +274,8 @@ BOOL mouse_load()
 	
 	mouse_notify_accel();
 	
+	fvm3dx_publish_cursor(TRUE);
+	
 	return TRUE;
 }
 
@@ -165,6 +303,8 @@ void mouse_move(int x, int y)
 		wram->regs.s.cursor_x = x - wram->regs.s.cursor_spotx;
 		wram->regs.s.cursor_y = y - wram->regs.s.cursor_spoty;
 	}
+	
+	fvm3dx_publish_cursor(FALSE);
 }
 
 void mouse_show()
@@ -183,6 +323,8 @@ void mouse_show()
 	FBHDA_access_end(FBHDA_ACCESS_MOUSE_MOVE);
 	
 	mouse_notify_accel();
+	
+	fvm3dx_publish_cursor(FALSE);
 }
 
 void mouse_hide()
@@ -202,6 +344,8 @@ void mouse_hide()
 	FBHDA_access_end(FBHDA_ACCESS_MOUSE_MOVE);
 	
 	mouse_notify_accel();
+	
+	fvm3dx_publish_cursor(FALSE);
 }
 
 void mouse_invalidate()
@@ -219,6 +363,8 @@ void mouse_invalidate()
 	wram->regs.s.cursor_empty   = 0;
 	wram->regs.s.cursor_visible = 0;
 	mouse_notify_accel();
+	
+	fvm3dx_publish_cursor(FALSE);
 }
 
 BOOL mouse_get_rect(DWORD *ptr_left, DWORD *ptr_top,

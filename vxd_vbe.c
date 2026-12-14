@@ -37,6 +37,7 @@ THE SOFTWARE.
 #include "code32.h"
 
 #include "wram.h"
+#include "vxd_fvm3dx.h"
 
 /* FBHDA and cursor live in WRAM, the framebuffer stays in VRAM */
 #define VBE_WRAM_PAGES 16
@@ -136,6 +137,7 @@ BOOL VBE_init_hw()
 {
 	DWORD vram_size;
 	DWORD vram_phy;
+	DWORD usable_vram_size;
 	
 	vbe_chip_id = VBE_detect(&vram_size);
 	if(vbe_chip_id == 0)
@@ -158,13 +160,29 @@ BOOL VBE_init_hw()
  	
  	dbg_printf(dbg_vbe_init, vram_phy, vram_size);
  	
-	hda->vram_size = vram_size;
+	usable_vram_size = vram_size;
+#ifdef QEMU
+	/* fvm3dx: the last FVM3DX_DISPLAY_PAGE_SIZE bytes are the display page the fvm3dx device reads; no mode and no surface may use them. */
+	if(vram_size > FVM3DX_DISPLAY_PAGE_SIZE)
+	{
+		usable_vram_size = vram_size - FVM3DX_DISPLAY_PAGE_SIZE;
+	}
+#endif
+
+	hda->vram_size = usable_vram_size;
 	hda->vram_size_bar = vram_size;
-	hda->vram_size_virt = vram_size;
+	hda->vram_size_virt = usable_vram_size;
 
 	hda->vram_pm32 = (void*)_MapPhysToLinear(vram_phy, vram_size, 0);
 	hda->flags    |= FB_SUPPORT_FLIPING;
 	hda->vram_phylin = hda->vram_pm32;
+
+#ifdef QEMU
+	if(hda->vram_pm32 != NULL && usable_vram_size != vram_size)
+	{
+		fvm3dx_page_init(((BYTE*)hda->vram_pm32) + usable_vram_size);
+	}
+#endif
 
 #ifndef QEMU
 	FBHDA_memtest();
