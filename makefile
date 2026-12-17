@@ -13,9 +13,17 @@ OBJS += &
   vxd_halloc.obj vxd_main_vesa.obj vxd_vesa.obj vxd_vdd_vesa.obj vxd_mtrr.obj &
   vxd_wram.obj vxd_async.obj vxd_gtf.obj vxd_fbhda_dd.obj vxd_terror.obj
 
-INCS = -I$(%WATCOM)\h\win -Iddk -Ivmware -I..\..\..\shared
+# fvm3dx headers; wmake FVM3DX_SHARED=<dir> overrides the default
+!ifndef FVM3DX_SHARED
+FVM3DX_SHARED = ..\..\..\shared
 !ifneq %OS Windows_NT
-INCS = -I$(%WATCOM)/h/win -Iddk -Ivmware -I$(%WATCOM)/h -I../../../shared
+FVM3DX_SHARED = ../../../shared
+!endif
+!endif
+
+INCS = -I$(%WATCOM)\h\win -Iddk -Ivmware -I$(FVM3DX_SHARED)
+!ifneq %OS Windows_NT
+INCS = -I$(%WATCOM)/h/win -Iddk -Ivmware -I$(%WATCOM)/h -I$(FVM3DX_SHARED)
 !endif
 
 VER_BUILD = 130
