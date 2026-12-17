@@ -13,9 +13,9 @@ OBJS += &
   vxd_halloc.obj vxd_main_vesa.obj vxd_vesa.obj vxd_vdd_vesa.obj vxd_mtrr.obj &
   vxd_wram.obj vxd_async.obj vxd_gtf.obj vxd_fbhda_dd.obj vxd_terror.obj
 
-INCS = -I$(%WATCOM)\h\win -Iddk -Ivmware -I..\shared
+INCS = -I$(%WATCOM)\h\win -Iddk -Ivmware -I..\..\..\shared
 !ifneq %OS Windows_NT
-INCS = -I$(%WATCOM)/h/win -Iddk -Ivmware -I$(%WATCOM)/h -I../shared
+INCS = -I$(%WATCOM)/h/win -Iddk -Ivmware -I$(%WATCOM)/h -I../../../shared
 !endif
 
 VER_BUILD = 130
