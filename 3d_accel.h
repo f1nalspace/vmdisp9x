@@ -281,6 +281,8 @@ BOOL mouse_load();
 void mouse_move(int x, int y);
 void mouse_show();
 void mouse_hide();
+void mouse_erase(); /* for FBHDA_access_begin, VBE only */
+void mouse_blit(); /* for FBHDA_access_end, VBE only */
 
 /* vxd internal */
 void mouse_invalidate(); 

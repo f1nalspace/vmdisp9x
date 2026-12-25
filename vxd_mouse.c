@@ -184,6 +184,129 @@ static void fvm3dx_publish_cursor(BOOL with_shape)
 	fvm3dx_restore_interrupts(interrupt_flags);
 }
 
+/*
+ * The pointer in the frame buffer, for VBE: its frame buffer is the video memory itself, so nothing merges the pointer in on the way to the screen as
+ * wram_blit does. FBHDA_access_begin takes the pointer away, FBHDA_access_end saves what lies under it and draws it again.
+ */
+#define MOUSE_ROW_BYTES (CURSOR_DMAX * sizeof(DWORD))
+
+static BYTE mouse_xor_pixels[CURSOR_DMAX * MOUSE_ROW_BYTES]; /* in the format of the screen */
+static BYTE mouse_saved_pixels[CURSOR_DMAX * MOUSE_ROW_BYTES];
+static BYTE *mouse_saved_screen = NULL; /* NULL: no pointer in the frame buffer */
+static DWORD mouse_saved_pitch = 0;
+static DWORD mouse_saved_row_bytes = 0;
+static DWORD mouse_saved_rows = 0;
+
+/* A pixel of the AND mask, and of a 1 bit XOR mask, has all bits alike, so its first bytes fit every depth. */
+static void mouse_keep_xor_pixels(CURSORSHAPE *cur, BYTE *xormask, DWORD row_bytes)
+{
+	DWORD rows = cur->cy;
+	DWORD row;
+	DWORD x;
+	DWORD pixel_bytes = (hda->bpp + 7) / 8;
+	if(rows > CURSOR_DMAX)
+	{
+		rows = CURSOR_DMAX;
+	}
+	for(row = 0; row < rows; row++)
+	{
+		BYTE *target = mouse_xor_pixels + row * MOUSE_ROW_BYTES;
+		if(cur->BitsPixel == 1)
+		{
+			for(x = 0; x < CURSOR_DMAX; x++)
+			{
+				memcpy(target + x * pixel_bytes, &wram->cursor.xormask[row * CURSOR_DMAX + x], pixel_bytes);
+			}
+		}
+		else
+		{
+			DWORD copied_bytes = row_bytes;
+			if(copied_bytes > MOUSE_ROW_BYTES)
+			{
+				copied_bytes = MOUSE_ROW_BYTES;
+			}
+			memcpy(target, xormask + row * row_bytes, copied_bytes);
+		}
+	}
+}
+
+/* called by FBHDA_access_begin */
+void mouse_erase()
+{
+	DWORD row;
+	if(mouse_saved_screen == NULL)
+	{
+		return;
+	}
+	for(row = 0; row < mouse_saved_rows; row++)
+	{
+		memcpy(mouse_saved_screen + row * mouse_saved_pitch, mouse_saved_pixels + row * MOUSE_ROW_BYTES, mouse_saved_row_bytes);
+	}
+	mouse_saved_screen = NULL;
+}
+
+/* called by FBHDA_access_end */
+void mouse_blit()
+{
+	LONG left = wram->regs.s.cursor_x;
+	LONG top = wram->regs.s.cursor_y;
+	LONG right = left + wram->regs.s.cursor_w;
+	LONG bottom = top + wram->regs.s.cursor_h;
+	LONG first_x = 0;
+	LONG first_y = 0;
+	DWORD pixel_bytes = (hda->bpp + 7) / 8;
+	DWORD row;
+	DWORD i;
+	BYTE *screen;
+	if(!wram->regs.s.cursor_visible || mouse_saved_screen != NULL)
+	{
+		return;
+	}
+	if(wram->regs.s.cursor_w > CURSOR_DMAX || wram->regs.s.cursor_h > CURSOR_DMAX)
+	{
+		return;
+	}
+	if(left < 0)
+	{
+		first_x = -left;
+		left = 0;
+	}
+	if(top < 0)
+	{
+		first_y = -top;
+		top = 0;
+	}
+	if(right > (LONG)hda->width)
+	{
+		right = hda->width;
+	}
+	if(bottom > (LONG)hda->height)
+	{
+		bottom = hda->height;
+	}
+	if(right <= left || bottom <= top)
+	{
+		return;
+	}
+	screen = ((BYTE*)hda->vram_pm32) + hda->surface + top * hda->pitch + left * pixel_bytes;
+	mouse_saved_pitch = hda->pitch;
+	mouse_saved_row_bytes = (right - left) * pixel_bytes;
+	mouse_saved_rows = bottom - top;
+	for(row = 0; row < mouse_saved_rows; row++)
+	{
+		BYTE *line = screen + row * mouse_saved_pitch;
+		BYTE *saved = mouse_saved_pixels + row * MOUSE_ROW_BYTES;
+		BYTE *xor_line = mouse_xor_pixels + (first_y + row) * MOUSE_ROW_BYTES + first_x * pixel_bytes;
+		DWORD *and_line = wram->cursor.andmask + (first_y + row) * CURSOR_DMAX + first_x;
+		memcpy(saved, line, mouse_saved_row_bytes);
+		for(i = 0; i < mouse_saved_row_bytes; i++)
+		{
+			line[i] = (saved[i] & (BYTE)and_line[i / pixel_bytes]) ^ xor_line[i];
+		}
+	}
+	mouse_saved_screen = screen;
+}
+
 void *mouse_buffer()
 {
 	if(mouse_buffer_mem == NULL)
@@ -261,6 +384,8 @@ BOOL mouse_load()
 		cbw = (cur->BitsPixel * cur->cx + 7) / 8;
 		expandmask(cur, cbw, xormask_ptr, wram->cursor.xormask, cur->BitsPixel);
 	}
+	
+	mouse_keep_xor_pixels(cur, (BYTE*)xormask_ptr, cur->BitsPixel == 1 ? cur->cbWidth : cbw);
 	
 	wram->regs.s.cursor_empty = cursor_is_empty();
 	wram->regs.s.cursor_visible  = !wram->regs.s.cursor_empty;
@@ -362,6 +487,7 @@ void mouse_invalidate()
 	
 	wram->regs.s.cursor_empty   = 0;
 	wram->regs.s.cursor_visible = 0;
+	mouse_saved_screen = NULL; /* the new mode cleared the screen */
 	mouse_notify_accel();
 	
 	fvm3dx_publish_cursor(FALSE);
