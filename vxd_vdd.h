@@ -135,6 +135,7 @@ typedef struct {
 
 void Enable_Global_Trapping(DWORD port);
 void Disable_Global_Trapping(DWORD port);
+void map_vga_into_v86(DWORD vm);
 
 //
 //  WIN32 IOCTLS

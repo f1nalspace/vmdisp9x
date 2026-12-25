@@ -538,10 +538,19 @@ VDDPROC(DISABLE_TRAPS, disable_traps)
 
 }
 
+/* the VGA memory ranges, see Device_Init_Complete */
+void map_vga_into_v86(DWORD vm)
+{
+	_PhysIntoV86(0xA0, vm, 0xA0, 16, 0);
+	_PhysIntoV86(0xB8, vm, 0xB8, 8, 0);
+}
+
 VDDPROC(DISPLAY_DRIVER_DISABLING, display_driver_disabling)
 {
 	if(is_qemu)
 	{
+		/* a DOS box drops the mappings of Device_Init_Complete */
+		map_vga_into_v86(ThisVM);
 		Disable_Global_Trapping(0x1CE);
 		Disable_Global_Trapping(0x1CF);
 	}

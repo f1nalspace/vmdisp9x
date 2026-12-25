@@ -1042,8 +1042,7 @@ void Device_Init_Complete(DWORD VM)
  */
 	if(is_qemu)
 	{
-		_PhysIntoV86(0xA0, VM, 0xA0, 16, 0);
-		_PhysIntoV86(0xB8, VM, 0xB8, 8, 0);
+		map_vga_into_v86(VM);
 	}
 #endif
 }
